@@ -59,6 +59,9 @@ frontend/
 ```env
 VITE_API_BASE_URL=https://xxxxxxxx.execute-api.us-east-1.amazonaws.com
 VITE_DEMO_STORY_ID=
+VITE_COGNITO_USER_POOL_ID=us-east-1_xxxxxxxx
+VITE_COGNITO_APP_CLIENT_ID=xxxxxxxxxxxxxxxxxxxxxxxxxx
+VITE_COGNITO_REGION=us-east-1
 ```
 
 `src/lib/config.ts`:
@@ -73,6 +76,7 @@ export const config = {
 | Path | Page | Purpose |
 |---|---|---|
 | `/` | `HomePage` | Create new story, upload/record audio |
+| `/login` | `LoginPage` | Cognito sign in, sign up, verification, and password reset |
 | `/stories/:storyId/processing` | `ProcessingPage` | Show pipeline progress, poll until ready |
 | `/stories/:storyId` | `StorybookPage` | Shareable storybook viewer |
 | `*` | `NotFoundPage` | 404 |
