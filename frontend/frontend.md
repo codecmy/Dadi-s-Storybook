@@ -78,10 +78,11 @@ export const config = {
 | `/` | `HomePage` | Create new story, upload/record audio |
 | `/login` | `LoginPage` | Cognito sign in, sign up, verification, and password reset |
 | `/stories/:storyId/processing` | `ProcessingPage` | Show pipeline progress, poll until ready |
-| `/stories/:storyId` | `StorybookPage` | Shareable storybook viewer |
+| `/stories/:storyId` | `StorybookPage` | Owner-only storybook viewer (requires Cognito login) |
+| `/share/:shareId` | `StorybookPage mode="public"` | Public read-only storybook viewer (no login required) |
 | `*` | `NotFoundPage` | 404 |
 
-The share link is simply `/stories/:storyId`.
+The share link is `/share/:shareId`. It uses the separate, unguessable `shareId` from the create response and calls the public endpoint `GET /public/stories/{shareId}`. Family members can open it without an account. The owner-only `/stories/:storyId` route calls the protected `GET /stories/{storyId}` endpoint.
 
 ## Types (`src/types/story.ts`)
 ```ts

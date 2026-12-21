@@ -18,6 +18,7 @@ export default function App() {
             <Route path="login" element={<LoginPage />} />
             <Route path="stories/:storyId/processing" element={<ProtectedRoute><ProcessingPage /></ProtectedRoute>} />
             <Route path="stories/:storyId" element={<ProtectedRoute><StorybookPage /></ProtectedRoute>} />
+            <Route path="share/:shareId" element={<StorybookPage mode="public" />} />
             <Route path="home" element={<Navigate to="/" replace />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>

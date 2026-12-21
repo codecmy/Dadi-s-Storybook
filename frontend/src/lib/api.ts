@@ -49,6 +49,9 @@ export const api = {
 
   getStory: (storyId: string) => request<Story>(`/stories/${storyId}`),
 
+  getPublicStory: (shareId: string) =>
+    request<Story>(`/public/stories/${encodeURIComponent(shareId)}`),
+
   getStatus: (storyId: string) =>
     request<{ storyId: string; status: Story['status']; error?: string | null }>(`/stories/${storyId}/status`),
 };

@@ -19,6 +19,7 @@ export interface StoryPage {
 
 export interface Story {
   storyId: string;
+  shareId?: string;
   status: StoryStatus;
   title?: string;
   grandmotherName?: string;
@@ -32,6 +33,7 @@ export interface Story {
 
 export interface CreateStoryResponse {
   storyId: string;
+  shareId: string;
   uploadUrl: string;
   uploadHeaders?: Record<string, string>;
   originalAudioKey: string;

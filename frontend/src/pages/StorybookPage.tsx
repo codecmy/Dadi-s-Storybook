@@ -6,8 +6,14 @@ import { Loader } from '../components/Loader';
 import { PageViewer } from '../components/PageViewer';
 import type { Story } from '../types/story';
 
-export function StorybookPage() {
-  const { storyId } = useParams();
+interface StorybookPageProps {
+  mode?: 'owner' | 'public';
+}
+
+export function StorybookPage({ mode = 'owner' }: StorybookPageProps) {
+  const { storyId, shareId } = useParams();
+  const isPublic = mode === 'public';
+  const storyKey = isPublic ? shareId : storyId;
   const [story, setStory] = useState<Story | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -16,17 +22,32 @@ export function StorybookPage() {
 
   useEffect(() => {
     let active = true;
-    api.getStory(storyId!)
+    if (!storyKey) {
+      setError(`Missing ${isPublic ? 'share' : 'story'} ID`);
+      setLoading(false);
+      return () => { active = false; };
+    }
+
+    const loader = isPublic ? api.getPublicStory(storyKey) : api.getStory(storyKey);
+    loader
       .then((result) => active && setStory(result))
       .catch((err) => active && setError(err instanceof Error ? err.message : 'Could not load the story'))
       .finally(() => active && setLoading(false));
+
     return () => { active = false; };
-  }, [storyId]);
+  }, [isPublic, storyKey]);
 
   const copyShareLink = async () => {
-    await navigator.clipboard.writeText(window.location.href);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 2000);
+    try {
+      const link = isPublic
+        ? window.location.href
+        : `${window.location.origin}/share/${story?.shareId || story?.storyId || ''}`;
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError('Could not copy the share link. Copy the URL from your browser instead.');
+    }
   };
 
   const playSnippet = async () => {
@@ -38,7 +59,7 @@ export function StorybookPage() {
   };
 
   if (loading) return <section className="center-state"><Loader label="Opening Dadi's keepsake..." /></section>;
-  if (error) return <section className="center-state"><h1>Could not open this story</h1><p>{error}</p><Link className="button primary" to="/">Return home</Link></section>;
+  if (error) return <section className="center-state"><h1>Could not open this story</h1><p>{error}</p><Link className="button primary" to={isPublic ? '/login' : '/'}>{isPublic ? 'Sign in' : 'Return home'}</Link></section>;
   if (!story) return null;
   if (story.status !== 'READY') {
     return (
@@ -46,9 +67,12 @@ export function StorybookPage() {
         <p className="eyebrow">{story.status === 'FAILED' ? 'Story unavailable' : 'Story in progress'}</p>
         <h1>{story.status === 'FAILED' ? 'This story could not be finished' : 'This storybook is still being made'}</h1>
         {story.error && <p>{story.error}</p>}
-        <Link className="button primary" to={story.status === 'FAILED' ? '/' : `/stories/${storyId}/processing`}>
-          {story.status === 'FAILED' ? 'Create a new story' : 'View progress'}
-        </Link>
+        {!isPublic && (
+          <Link className="button primary" to={story.status === 'FAILED' ? '/' : `/stories/${storyId}/processing`}>
+            {story.status === 'FAILED' ? 'Create a new story' : 'View progress'}
+          </Link>
+        )}
+        {isPublic && <p>Please check back soon.</p>}
       </section>
     );
   }
@@ -57,8 +81,12 @@ export function StorybookPage() {
   return (
     <div className="storybook-page">
       <div className="story-toolbar">
-        <Link className="back-link" to="/">← Home</Link>
-        <button type="button" className="share-button" onClick={copyShareLink}>{copied ? 'Copied!' : 'Share story'} <span aria-hidden="true">↗</span></button>
+        <Link className="back-link" to={isPublic ? '/login' : '/'}>
+          {isPublic ? 'Create your own story' : '← Home'}
+        </Link>
+        <button type="button" className="share-button" onClick={copyShareLink}>
+          {copied ? 'Copied!' : 'Share story'} <span aria-hidden="true">↗</span>
+        </button>
       </div>
 
       <section className="storybook-hero">

@@ -393,7 +393,7 @@ sam build --template-file template.yaml
 sam deploy --guided \
   --stack-name dadis-storybook-dev \
   --region us-east-1 \
-  --capabilities CAPABILITY_IAM \
+  --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM \
   --parameter-overrides Stage=dev FrontendOrigin=http://localhost:5173
 
 # Subsequent deploys
@@ -407,12 +407,35 @@ aws cloudformation describe-stacks \
   --query "Stacks[0].Outputs"
 ```
 
-Set frontend `VITE_API_BASE_URL` to the `ApiUrl` output.
+Set frontend env vars from the stack outputs:
+- `VITE_API_BASE_URL` → `ApiUrl`
+- `VITE_COGNITO_USER_POOL_ID` → `UserPoolId`
+- `VITE_COGNITO_APP_CLIENT_ID` → `AppClientId`
+- `VITE_COGNITO_REGION` → deployment region, usually `us-east-1`
+
+## CI/CD
+Backend CI/CD is defined in `.github/workflows/backend.yml`.
+
+On pull requests it runs:
+- Python compile check
+- backend unit tests
+- `sam validate --lint`
+- `sam build`
+
+On pushes to `main` it additionally deploys the SAM stack.
+
+Required GitHub repository configuration:
+- Secret `AWS_ROLE_TO_ASSUME` — IAM role ARN trusted by GitHub OIDC.
+- Secret `SAM_ARTIFACT_BUCKET` — S3 bucket used by SAM for packaged artifacts.
+- Variables: `AWS_REGION`, `SAM_STACK_NAME`, `STAGE`, `FRONTEND_ORIGIN`, `BEDROCK_TEXT_MODEL_ID`, `BEDROCK_IMAGE_MODEL_ID`, `POLLY_VOICE_ID`.
+
+The frontend CI/CD is handled by AWS Amplify using `amplify.yml`.
 
 ## Local backend testing
 ```bash
 # run a single function locally
-sam local invoke CreateStoryFunction --event events/create-story.json
+sam local invoke MeFunction --event ../backend/events/me.json
+sam local invoke CreateStoryFunction --event ../backend/events/create-story.json
 
 # run local API
 sam local start-api --port 3001 --env-vars env.local.json
