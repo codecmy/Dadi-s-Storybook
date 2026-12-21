@@ -1,4 +1,9 @@
 ﻿{
   "body": "{\"grandmotherName\":\"Dadi\",\"languageHint\":\"hi-IN\",\"titleHint\":\"Sardi ki kahaani\",\"audioContentType\":\"audio/mpeg\"}",
-  "requestContext": {"http": {"method": "POST"}}
+  "requestContext": {
+    "http": {"method": "POST"},
+    "authorizers": {
+      "jwt": {"claims": {"sub": "11111111-1111-1111-1111-111111111111", "email": "family@example.com"}}
+    }
+  }
 }

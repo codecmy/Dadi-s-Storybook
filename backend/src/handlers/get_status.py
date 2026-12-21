@@ -1,7 +1,7 @@
 ﻿from __future__ import annotations
 
 from src.common import db
-from src.common.response import error, get_http_method, ok
+from src.common.response import error, get_http_method, ok, parse_body
 
 
 def handler(event: dict, context=None) -> dict:

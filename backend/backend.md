@@ -23,15 +23,20 @@ backend/
       s3.py              # S3 presign/put/get helpers
       response.py        # API response helpers (CORS, JSON)
       prompts.py         # Bedrock prompt templates
+      auth.py            # Cognito JWT claims + ownership helpers
     handlers/
       __init__.py
-      create_story.py        # POST /stories
+      create_story.py        # POST /stories (authenticated)
       get_upload_url.py      # POST /stories/{storyId}/upload-url (or combined with create)
-      start_processing.py    # POST /stories/{storyId}/process
-      get_story.py           # GET /stories/{storyId}
+      start_processing.py    # POST /stories/{storyId}/process (authenticated owner)
+      get_story.py           # GET /stories/{storyId} (authenticated owner)
+      get_public_story.py    # GET /public/stories/{shareId} (public share link)
       get_status.py          # GET /stories/{storyId}/status
-      update_page.py         # PATCH /stories/{storyId}/pages/{pageNum} (optional)
-      regenerate_page.py     # POST /stories/{storyId}/pages/{pageNum}/regenerate (optional)
+      list_stories.py        # GET /stories (authenticated owner's library)
+      me.py                  # GET /me (current Cognito user)
+      set_sharing.py         # PATCH /stories/{storyId}/sharing (authenticated owner)
+      update_page.py         # PATCH /stories/{storyId}/pages/{pageNum} (authenticated owner)
+      regenerate_page.py     # POST /stories/{storyId}/pages/{pageNum}/regenerate (owner)
     pipeline/
       __init__.py
       orchestrator.py        # Step Functions task handler / single-pipeline entry
@@ -63,6 +68,16 @@ backend/
 | `FRONTEND_ORIGIN` | `https://main.x.amplifyapp.com` | CORS; use `*` for local dev |
 | `PRESIGN_TTL_SECONDS` | `900` | upload/download URL expiry |
 | `MAX_PAGES` | `6` | cap for MVP cost/time |
+| `COGNITO_USER_POOL_ID` | `us-east-1_abc123` | native AWS auth user pool |
+| `COGNITO_APP_CLIENT_ID` | `...` | used for frontend token audience |
+
+> Authentication is enforced by the API Gateway HTTP API JWT authorizer backed by Amazon Cognito. Lambdas also read Cognito JWT claims from `requestContext.authorizers.jwt.claims` and verify story ownership in DynamoDB.
+
+Cognito config additions in `common/config.py`:
+```python
+COGNITO_USER_POOL_ID = os.environ.get("COGNITO_USER_POOL_ID", "")
+COGNITO_APP_CLIENT_ID = os.environ.get("COGNITO_APP_CLIENT_ID", "")
+```
 
 Read config once in `common/config.py`:
 
@@ -86,8 +101,11 @@ class Config:
 ### DynamoDB item (Stories table)
 ```json
 {
-  "storyId": "uuid",
-  "shareId": "uuid",
+  "storyId": "uuid",              // private ID used for owner APIs
+  "shareId": "uuid",              // public unguessable ID used in share links
+  "ownerSub": "cognito-user-sub", // Cognito sub; partitions access
+  "ownerEmail": "family@example.com",
+  "isShared": true,               // false makes share link return 404
   "status": "CREATED|UPLOADING|TRANSCRIBING|STRUCTURING|ILLUSTRATING|NARRATING|READY|FAILED",
   "createdAt": "2026-...",
   "updatedAt": "2026-...",
@@ -114,7 +132,37 @@ class Config:
 
 Use DynamoDB `UpdateExpression` for status transitions. Never overwrite the whole item from a worker unless necessary.
 
+### DynamoDB indexes
+- `OwnerIndex` — GSI partition key `ownerSub`, sort key `createdAt`; powers "My storybooks" list.
+- `ShareIdIndex` — GSI partition key `shareId`; powers public share lookup without exposing `storyId`.
+
+## Auth model (Amazon Cognito — native AWS)
+- **User Pool** stores family accounts (email + password, optional MFA). The frontend uses Cognito Hosted UI or Amplify Auth; no custom password storage.
+- API Gateway HTTP API JWT authorizer validates the ID token on protected routes and injects claims.
+- Backend extracts `sub` from claims and stores it as `ownerSub` on every created story.
+- Every mutating/owner route checks `ownerSub == claims.sub`; mismatch returns `403`.
+- Public share route `GET /public/stories/{shareId}` is intentionally unauthenticated but can only read stories with `isShared=true`.
+- No custom login endpoint exists; Cognito owns sign-up, sign-in, password reset, and token issuance.
+
+### Claim extraction (common/auth.py)
+```python
+def get_user_sub(event):
+    authorizers = event.get("requestContext", {}).get("authorizers", {})
+    claims = next((v for v in authorizers.values() if isinstance(v, dict)), {})
+    return str(claims.get("sub") or claims.get("cognito:username") or "")
+
+def is_owner(event, story):
+    sub = get_user_sub(event)
+    return bool(sub and story.get("ownerSub") == sub)
+```
+
 ## API contract
+
+### Auth and library routes
+- `GET /me` — authenticated; returns `{ sub, email, name }` from Cognito claims.
+- `GET /stories` — authenticated; returns the current user's storybooks via `OwnerIndex`.
+- `PATCH /stories/{storyId}/sharing` — authenticated owner; body `{ "isShared": true|false }`.
+- `GET /public/stories/{shareId}` — public; returns a read-only storybook if `isShared=true`.
 
 ### `POST /stories`
 Creates a story record and returns a presigned S3 PUT URL for the audio upload.
@@ -141,8 +189,10 @@ Response `201`:
 ```
 
 Handler logic:
+- Require Cognito claims; reject with `401` when missing.
 - Validate `audioContentType` in allowlist: `audio/mpeg,audio/mp4,audio/x-m4a,audio/wav,audio/webm,audio/ogg`.
-- Generate `storyId = str(uuid.uuid4())`.
+- Generate `storyId = str(uuid.uuid4())` and separate `shareId = str(uuid.uuid4())`.
+- Store `ownerSub` and `ownerEmail` from Cognito claims.
 - Derive extension from content type.
 - Build S3 key: `stories/{storyId}/original/audio.{ext}`.
 - Put item in DynamoDB with status `UPLOADING`.
@@ -163,6 +213,7 @@ Response `202`:
 ```
 
 Handler logic:
+- Require Cognito claims and verify `ownerSub` matches; reject `401`/`403` otherwise.
 - Load story; confirm it exists and has `originalAudioKey`.
 - If status is already in-progress/READY and not `force`, return current status.
 - Set status to `TRANSCRIBING`.
@@ -210,8 +261,9 @@ Response `200`:
 ```
 
 Handler logic:
-- Load story from DynamoDB.
+- Load story from DynamoDB by `storyId`.
 - If not found, 404.
+- If caller is the owner, return extra private fields; otherwise require `isShared=true`.
 - For each S3 key present, generate presigned `get_object` URL.
 - Do not expose raw S3 keys unnecessarily (optional).
 
@@ -228,7 +280,7 @@ def cors_headers():
     return {
         "Content-Type": "application/json",
         "Access-Control-Allow-Origin": Config.FRONTEND_ORIGIN,
-        "Access-Control-Allow-Headers": "Content-Type",
+        "Access-Control-Allow-Headers": "Content-Type,Authorization",
         "Access-Control-Allow-Methods": "GET,POST,PATCH,OPTIONS",
     }
 ```
@@ -501,6 +553,9 @@ python-dotenv>=1.0.0
 - CORS restricted to frontend origin in prod.
 - No secrets in code; all config via env vars / IAM roles.
 - Limit audio size (API can check content-length if provided; also enforce S3 bucket policy limit).
+- Cognito handles sign-up/sign-in/password reset; never roll a custom auth database.
+- Every mutating route validates the JWT claims and checks `ownerSub` against the story before acting.
+- `shareId` is random/unguessable and separate from the internal `storyId`.
 
 ## Definition of done (backend)
 - [ ] `POST /stories` returns storyId + presigned upload URL.
@@ -512,3 +567,7 @@ python-dotenv>=1.0.0
 - [ ] Narration MP3 generated and stored per page.
 - [ ] `GET /stories/{storyId}` returns READY story with playable URLs.
 - [ ] Errors set status FAILED with message.
+- [ ] Cognito JWT authorizer rejects unauthenticated calls to protected routes.
+- [ ] User A cannot read/modify User B's stories (owner check returns 403).
+- [ ] Public share endpoint works with `shareId` and respects `isShared=false`.
+- [ ] `GET /stories` lists only the authenticated user's storybooks.

@@ -1,6 +1,6 @@
 ﻿from __future__ import annotations
 
-from src.common import db
+from src.common import auth, db
 from src.common.response import error, get_http_method, ok, parse_body
 
 
@@ -16,6 +16,17 @@ def handler(event: dict, context=None) -> dict:
         page_num = int(page_num_raw)
     except Exception:
         return error("Invalid pageNum", status_code=400)
+
+    try:
+        auth.require_user(event)
+    except PermissionError as exc:
+        return error(str(exc), status_code=401)
+
+    story = db.get_story(story_id)
+    if not story:
+        return error("Story not found", status_code=404)
+    if not auth.is_owner(event, story):
+        return error("Forbidden", status_code=403)
 
     try:
         body = parse_body(event)

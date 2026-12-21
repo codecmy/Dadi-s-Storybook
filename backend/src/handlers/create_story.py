@@ -1,6 +1,9 @@
 ﻿from __future__ import annotations
 
-from src.common import db, s3
+import json
+import uuid
+
+from src.common import auth, db, s3
 from src.common.config import ALLOWED_AUDIO_CONTENT_TYPES
 from src.common.response import error, get_http_method, ok, parse_body
 
@@ -9,6 +12,11 @@ def handler(event: dict, context=None) -> dict:
     method = get_http_method(event)
     if method == "OPTIONS":
         return ok({})
+
+    try:
+        owner_sub, owner_email = auth.require_user(event)
+    except PermissionError as exc:
+        return error(str(exc), status_code=401)
 
     try:
         body = parse_body(event)
@@ -24,6 +32,7 @@ def handler(event: dict, context=None) -> dict:
 
     try:
         story_id = db.new_story_id()
+        share_id = str(uuid.uuid4())
         name = str(body.get("grandmotherName") or "Dadi").strip()[:120] or "Dadi"
         language_hint = str(body.get("languageHint") or "hi-IN").strip()[:20]
         title_hint = str(body.get("titleHint") or "").strip()[:200]
@@ -33,7 +42,10 @@ def handler(event: dict, context=None) -> dict:
 
         item = {
             "storyId": story_id,
-            "shareId": story_id,
+            "shareId": share_id,
+            "ownerSub": owner_sub,
+            "ownerEmail": owner_email,
+            "isShared": True,
             "status": "UPLOADING",
             "createdAt": created_at,
             "updatedAt": created_at,
@@ -50,6 +62,7 @@ def handler(event: dict, context=None) -> dict:
         return ok(
             {
                 "storyId": story_id,
+                "shareId": share_id,
                 "uploadUrl": upload_url,
                 "uploadHeaders": {"Content-Type": content_type},
                 "originalAudioKey": audio_key,

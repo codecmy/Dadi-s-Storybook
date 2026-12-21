@@ -1,0 +1,120 @@
+{
+  "StartAt": "TranscribeStart",
+  "States": {
+    "TranscribeStart": {
+      "Type": "Task",
+      "Resource": "${TranscribeStartFunctionArn}",
+      "Next": "WaitForTranscribe",
+      "Catch": [{
+        "ErrorEquals": ["States.ALL"],
+        "ResultPath": "$.errorInfo",
+        "Next": "FailPipeline"
+      }]
+    },
+    "WaitForTranscribe": {
+      "Type": "Wait",
+      "Seconds": 15,
+      "Next": "CheckTranscribe"
+    },
+    "CheckTranscribe": {
+      "Type": "Task",
+      "Resource": "${TranscribeCheckFunctionArn}",
+      "Next": "TranscribeDone?",
+      "Catch": [{
+        "ErrorEquals": ["States.ALL"],
+        "ResultPath": "$.errorInfo",
+        "Next": "FailPipeline"
+      }]
+    },
+    "TranscribeDone?": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.transcribeStatus",
+          "StringEquals": "COMPLETED",
+          "Next": "StructureStory"
+        },
+        {
+          "Variable": "$.transcribeStatus",
+          "StringEquals": "FAILED",
+          "Next": "FailPipeline"
+        }
+      ],
+      "Default": "WaitForTranscribe"
+    },
+    "StructureStory": {
+      "Type": "Task",
+      "Resource": "${StructureStoryFunctionArn}",
+      "Next": "IllustratePages",
+      "Catch": [{
+        "ErrorEquals": ["States.ALL"],
+        "ResultPath": "$.errorInfo",
+        "Next": "FailPipeline"
+      }]
+    },
+    "IllustratePages": {
+      "Type": "Map",
+      "ItemsPath": "$.story.pages",
+      "MaxConcurrency": 2,
+      "Parameters": {
+        "storyId.$": "$.storyId",
+        "metadata.$": "$.metadata",
+        "page.$": "$$.Map.Item.Value"
+      },
+      "Iterator": {
+        "StartAt": "IllustratePage",
+        "States": {
+          "IllustratePage": {
+            "Type": "Task",
+            "Resource": "${IllustratePageFunctionArn}",
+            "End": true
+          }
+        }
+      },
+      "ResultPath": "$.illustrationResults",
+      "Next": "NarratePages",
+      "Catch": [{
+        "ErrorEquals": ["States.ALL"],
+        "ResultPath": "$.errorInfo",
+        "Next": "FailPipeline"
+      }]
+    },
+    "NarratePages": {
+      "Type": "Map",
+      "ItemsPath": "$.story.pages",
+      "MaxConcurrency": 2,
+      "Parameters": {
+        "storyId.$": "$.storyId",
+        "metadata.$": "$.metadata",
+        "page.$": "$$.Map.Item.Value"
+      },
+      "Iterator": {
+        "StartAt": "NarratePage",
+        "States": {
+          "NarratePage": {
+            "Type": "Task",
+            "Resource": "${NarratePageFunctionArn}",
+            "End": true
+          }
+        }
+      },
+      "ResultPath": "$.narrationResults",
+      "Next": "Finalize",
+      "Catch": [{
+        "ErrorEquals": ["States.ALL"],
+        "ResultPath": "$.errorInfo",
+        "Next": "FailPipeline"
+      }]
+    },
+    "Finalize": {
+      "Type": "Task",
+      "Resource": "${FinalizeFunctionArn}",
+      "End": true
+    },
+    "FailPipeline": {
+      "Type": "Task",
+      "Resource": "${FailFunctionArn}",
+      "End": true
+    }
+  }
+}

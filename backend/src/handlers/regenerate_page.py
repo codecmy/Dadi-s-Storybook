@@ -2,7 +2,7 @@
 
 import boto3
 
-from src.common import db
+from src.common import auth, db
 from src.common.config import Config
 from src.common.response import error, get_http_method, ok, parse_body
 
@@ -29,9 +29,16 @@ def handler(event: dict, context=None) -> dict:
     if regen_type not in {"image", "narration", "both"}:
         return error("type must be image, narration, or both")
 
+    try:
+        auth.require_user(event)
+    except PermissionError as exc:
+        return error(str(exc), status_code=401)
+
     story = db.get_story(story_id)
     if not story:
         return error("Story not found", status_code=404)
+    if not auth.is_owner(event, story):
+        return error("Forbidden", status_code=403)
     page = None
     for p in story.get("pages") or []:
         if int(p.get("pageNum", -1)) == page_num:

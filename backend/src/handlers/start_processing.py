@@ -1,10 +1,9 @@
 ﻿from __future__ import annotations
 
-import boto3
-
-from src.common import db
+from src.common import auth, db
 from src.common.config import Config
 from src.common.response import error, get_http_method, ok, parse_body
+import boto3
 
 
 def _start(story_id: str, force: bool) -> str:
@@ -23,16 +22,17 @@ def _start(story_id: str, force: bool) -> str:
 
     db.set_status(story_id, "TRANSCRIBING", error="")
 
+    payload = {"storyId": story_id}
     if Config.STATE_MACHINE_ARN:
         boto3.client("stepfunctions", region_name=Config.REGION).start_execution(
             stateMachineArn=Config.STATE_MACHINE_ARN,
-            input=f'{{"storyId": "{story_id}"}}',
+            input=__import__("json").dumps(payload),
         )
     elif Config.PROCESSOR_FUNCTION_NAME:
         boto3.client("lambda", region_name=Config.REGION).invoke(
             FunctionName=Config.PROCESSOR_FUNCTION_NAME,
             InvocationType="Event",
-            Payload=f'{{"storyId": "{story_id}"}}'.encode("utf-8"),
+            Payload=__import__("json").dumps(payload).encode("utf-8"),
         )
     else:
         raise RuntimeError(
@@ -49,6 +49,17 @@ def handler(event: dict, context=None) -> dict:
     story_id = (event.get("pathParameters") or {}).get("storyId")
     if not story_id or not db.is_valid_story_id(story_id):
         return error("Invalid storyId", status_code=400)
+
+    try:
+        auth.require_user(event)
+    except PermissionError as exc:
+        return error(str(exc), status_code=401)
+
+    story = db.get_story(story_id)
+    if not story:
+        return error("Story not found", status_code=404)
+    if not auth.is_owner(event, story):
+        return error("Forbidden", status_code=403)
 
     try:
         body = parse_body(event)

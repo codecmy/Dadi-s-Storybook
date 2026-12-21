@@ -33,8 +33,32 @@ def create_story_item(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def get_story(story_id: str) -> dict[str, Any] | None:
-    res = _table().get_item(Key={"storyId": story_id})
+    res = _table().get_item(Key={"storyId": story_id}, ConsistentRead=True)
     return res.get("Item")
+
+
+def get_story_by_share_id(share_id: str) -> dict[str, Any] | None:
+    from boto3.dynamodb.conditions import Key
+
+    res = _table().query(
+        IndexName="ShareIdIndex",
+        KeyConditionExpression=Key("shareId").eq(share_id),
+        Limit=1,
+    )
+    items = res.get("Items") or []
+    return items[0] if items else None
+
+
+def list_stories_for_owner(owner_sub: str, limit: int = 50) -> list[dict[str, Any]]:
+    from boto3.dynamodb.conditions import Key
+
+    res = _table().query(
+        IndexName="OwnerIndex",
+        KeyConditionExpression=Key("ownerSub").eq(owner_sub),
+        ScanIndexForward=False,
+        Limit=limit,
+    )
+    return list(res.get("Items") or [])
 
 
 def update_story(story_id: str, updates: dict[str, Any]) -> dict[str, Any]:

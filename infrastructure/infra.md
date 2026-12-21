@@ -1,7 +1,7 @@
 # Infrastructure — Kahaani Wala Winter
 
 ## Purpose
-Provision the AWS resources needed for the Dadi's Storybook MVP: storage, API, async processing, AI services access, and frontend hosting.
+Provision the complete AWS resources for Dadi's Storybook: Amazon Cognito auth, storage, API, async processing, AI services access, and frontend hosting. All identity/auth is native AWS (Cognito); no custom auth database.
 
 ## Recommended approach
 Use **AWS SAM** (Serverless Application Model) for the backend stack. It is simple for Lambda + API Gateway + DynamoDB + S3 + Step Functions and deploys with one command.
@@ -47,21 +47,47 @@ Schema:
 - Point-in-time recovery: optional (off for demo).
 - TTL attribute: optional `ttl` (not required).
 
-Optional GSI (not needed for MVP): none. If listing stories later, add GSI on `createdAt`.
+GSIs (required for auth-aware app):
+- `OwnerIndex`: partition key `ownerSub` (S), sort key `createdAt` (S). Powers `GET /stories` (user library).
+- `ShareIdIndex`: partition key `shareId` (S). Powers `GET /public/stories/{shareId}` without exposing `storyId`.
 
-### 3. API Gateway (HTTP API)
+Required attributes in definitions: `storyId`, `ownerSub`, `createdAt`, `shareId`.
+
+### 3. Amazon Cognito User Pool — native auth
+Name: `dadis-storybook-users-${Stage}`
+
+Configuration:
+- Sign-in: email.
+- Password policy: min 8 chars, require upper/lower/digit/symbol.
+- MFA: optional (recommended: `OPTIONAL` for demo; enforce in prod).
+- User Pool Client: `dadis-storybook-app-${Stage}`; generate client secret = false (public SPA client).
+- Explicit auth flows: `ALLOW_USER_SRP_AUTH`, `ALLOW_REFRESH_TOKEN_AUTH`.
+- OAuth: authorization code grant with PKCE (if using Hosted UI); scopes `openid`, `email`, `profile`.
+- Callback/logout URLs: `FrontendOrigin/callback`, `FrontendOrigin/`; add `http://localhost:5173/callback` for local dev.
+- Store no passwords in DynamoDB; `ownerSub` in story items links ownership to Cognito `sub`.
+
+Outputs needed by frontend/backend:
+- `UserPoolId`, `AppClientId`, `IssuerUrl` (`https://cognito-idp.{region}.amazonaws.com/{UserPoolId}`).
+
+### 4. API Gateway (HTTP API)
 - Name: `dadis-storybook-api-${Stage}`
 - CORS:
   - AllowOrigins: `${FrontendOrigin}` (param) and `http://localhost:5173`
   - AllowMethods: GET, POST, PATCH, OPTIONS
   - AllowHeaders: content-type
-- Routes:
+- JWT authorizer: `CognitoJwtAuthorizer` using `IssuerUrl` and `AppClientId`, JWT scope `openid`.
+- Protected routes (JWT authorizer required):
+  - `GET /me` -> `MeFunction`
+  - `GET /stories` -> `ListStoriesFunction`
   - `POST /stories` -> `CreateStoryFunction`
   - `POST /stories/{storyId}/process` -> `StartProcessingFunction`
   - `GET /stories/{storyId}` -> `GetStoryFunction`
-  - `GET /stories/{storyId}/status` -> `GetStatusFunction`
-  - `PATCH /stories/{storyId}/pages/{pageNum}` -> `UpdatePageFunction` (optional)
-  - `POST /stories/{storyId}/pages/{pageNum}/regenerate` -> `RegeneratePageFunction` (optional)
+  - `PATCH /stories/{storyId}/sharing` -> `SetSharingFunction`
+  - `PATCH /stories/{storyId}/pages/{pageNum}` -> `UpdatePageFunction`
+  - `POST /stories/{storyId}/pages/{pageNum}/regenerate` -> `RegeneratePageFunction`
+- Public routes (no authorizer):
+  - `GET /public/stories/{shareId}` -> `GetPublicStoryFunction`
+  - `GET /stories/{storyId}/status` -> `GetStatusFunction` (low-risk status only; can also be protected if desired)
 
 Use HTTP API (not REST API) for simplicity/lower cost.
 
@@ -70,6 +96,10 @@ Use HTTP API (not REST API) for simplicity/lower cost.
 #### API Lambdas
 | Function | Handler | Timeout | Memory | Purpose |
 |---|---|---:|---:|---|
+| `MeFunction` | `src/handlers/me.handler` | 15s | 128 | Return current Cognito user profile |
+| `ListStoriesFunction` | `src/handlers/list_stories.handler` | 15s | 256 | List owner's stories via GSI |
+| `GetPublicStoryFunction` | `src/handlers/get_public_story.handler` | 30s | 256 | Public read-only share view by shareId |
+| `SetSharingFunction` | `src/handlers/set_sharing.handler` | 30s | 256 | Toggle story share link on/off |
 | `CreateStoryFunction` | `src/handlers/create_story.handler` | 30s | 256 | Create DynamoDB record, presign upload URL |
 | `StartProcessingFunction` | `src/handlers/start_processing.handler` | 30s | 256 | Validate and start Step Functions execution |
 | `GetStoryFunction` | `src/handlers/get_story.handler` | 30s | 256 | Load story, presign asset URLs |
@@ -100,6 +130,8 @@ Environment:
     POLLY_ENGINE: neural
     FRONTEND_ORIGIN: !Ref FrontendOrigin
     MAX_PAGES: "6"
+    COGNITO_USER_POOL_ID: !Ref UserPool
+    COGNITO_APP_CLIENT_ID: !Ref UserPoolClient
 ```
 
 ### 5. Step Functions state machine
@@ -158,7 +190,7 @@ The `StartProcessingFunction` passes `{"storyId": "<id>"}` as execution input. E
 ### 6. IAM permissions
 
 #### API Lambdas (common)
-- `dynamodb:GetItem`, `PutItem`, `UpdateItem` on Stories table.
+- `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `Query` on Stories table and indexes.
 - `s3:PutObject` (for presign context not needed, but presign uses caller creds) — presign URL generation needs `s3:PutObject` permission for the key.
 - `s3:GetObject` on bucket for presigned GET generation.
 - `states:StartExecution` on state machine (StartProcessing only).
@@ -211,14 +243,14 @@ Document the exact model IDs chosen in deployment notes. Make them SAM parameter
 Option A (recommended for demo): connect GitHub repo in Amplify Console.
 - App root: `frontend`
 - Build settings: use `frontend/amplify.yml` or root `amplify.yml`
-- Env var: `VITE_API_BASE_URL=<API Gateway URL>`
+- Env vars: `VITE_API_BASE_URL=<API Gateway URL>`, `VITE_COGNITO_USER_POOL_ID=<output>`, `VITE_COGNITO_APP_CLIENT_ID=<output>`, `VITE_COGNITO_REGION=us-east-1`.
 - Add SPA rewrite rule: source `</^[^.]+$|\.(?!(css|gif|ico|jpg|js|png|txt|svg|woff|woff2|ttf|map|json|webp)$)([^.]+$)/>` -> target `/index.html` -> type `200`
 
 Option B: S3 + CloudFront static hosting (more infra work; not necessary since Amplify is requested).
 
-## SAM template skeleton (`infrastructure/template.yaml`)
+## SAM template (`infrastructure/template.yaml`)
 
-```yaml
+The deployable template is maintained at `infrastructure/template.yaml`. It replaces the earlier skeleton and provisions Cognito, DynamoDB GSIs, API JWT authorizer, all Lambdas, IAM policies, the S3 bucket, and the Step Functions pipeline. Key structure:
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: Kahaani Wala Winter - Dadi's Storybook
@@ -297,8 +329,31 @@ Resources:
         AllowHeaders: [content-type]
         AllowMethods: [GET, POST, PATCH, OPTIONS]
 
-  # ... Lambda functions, state machine, permissions ...
-  # (Agent: flesh out full function definitions following backend/backend.md)
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub dadis-storybook-users-${Stage}
+      AutoVerifiedAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub dadis-storybook-app-${Stage}
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+
+  # Lambda functions, JWT authorizer, and state machine are defined in template.yaml.
 
 Outputs:
   ApiUrl:
@@ -307,9 +362,13 @@ Outputs:
     Value: !Ref AssetsBucket
   StoriesTableName:
     Value: !Ref StoriesTable
+  UserPoolId:
+    Value: !Ref UserPool
+  AppClientId:
+    Value: !Ref UserPoolClient
+  IssuerUrl:
+    Value: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}"
 ```
-
-> The agent should expand this into a complete template with all Lambda `AWS::Serverless::Function` resources, IAM policies, and the `AWS::Serverless::StateMachine` (or `AWS::StepFunctions::StateMachine`) definition.
 
 ## Suggested file layout
 ```
@@ -318,7 +377,7 @@ infrastructure/
   template.yaml
   samconfig.toml          # deploy defaults (stack name, region, capabilities)
   statemachine/
-    pipeline.asl.json     # optional: external ASL definition
+    pipeline.asl.json     # external ASL definition referenced by template.yaml
 ```
 
 ## Deploy commands
@@ -384,6 +443,9 @@ Create `env.local.json` with table/bucket names pointing to real dev resources (
 - [ ] Frontend can call API (CORS ok).
 - [ ] Step Functions execution visible in console when processing starts.
 - [ ] A sample story reaches READY.
+- [ ] Cognito user can sign up/sign in; protected routes reject missing/invalid tokens.
+- [ ] Owner checks prevent cross-user access to stories.
+- [ ] Share link works via `/public/stories/{shareId}`.
 
 ## Definition of done (infra)
 - [ ] SAM template provisions bucket, table, API, Lambdas, state machine, IAM.
@@ -391,3 +453,5 @@ Create `env.local.json` with table/bucket names pointing to real dev resources (
 - [ ] Deploy command documented and reproducible.
 - [ ] Outputs expose API URL for frontend.
 - [ ] Least-privilege IAM for each function role.
+- [ ] Cognito user pool/client and JWT authorizer are provisioned.
+- [ ] DynamoDB OwnerIndex and ShareIdIndex exist and are used by list/share handlers.

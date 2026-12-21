@@ -1,0 +1,545 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Kahaani Wala Winter - Dadi's Storybook (Cognito auth + story pipeline)
+
+Parameters:
+  Stage:
+    Type: String
+    Default: dev
+  FrontendOrigin:
+    Type: String
+    Default: http://localhost:5173
+  BedrockTextModelId:
+    Type: String
+    Default: anthropic.claude-3-5-sonnet-20241022-v2:0
+  BedrockImageModelId:
+    Type: String
+    Default: amazon.titan-image-generator-v2:0
+  PollyVoiceId:
+    Type: String
+    Default: Kajal
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 30
+    MemorySize: 256
+    CodeUri: ../backend/
+    Environment:
+      Variables:
+        STORIES_TABLE: !Ref StoriesTable
+        ASSETS_BUCKET: !Ref AssetsBucket
+        BEDROCK_TEXT_MODEL_ID: !Ref BedrockTextModelId
+        BEDROCK_IMAGE_MODEL_ID: !Ref BedrockImageModelId
+        POLLY_VOICE_ID: !Ref PollyVoiceId
+        POLLY_ENGINE: neural
+        FRONTEND_ORIGIN: !Ref FrontendOrigin
+        MAX_PAGES: '6'
+        COGNITO_USER_POOL_ID: !Ref UserPool
+        COGNITO_APP_CLIENT_ID: !Ref UserPoolClient
+        PRESIGN_TTL_SECONDS: '900'
+
+Resources:
+  AssetsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub dadis-storybook-${Stage}-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders: ['*']
+            AllowedMethods: [PUT, GET, HEAD]
+            AllowedOrigins:
+              - !Ref FrontendOrigin
+              - http://localhost:5173
+            MaxAge: 3000
+
+  StoriesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub dadis-storybook-stories-${Stage}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: storyId
+          AttributeType: S
+        - AttributeName: ownerSub
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+        - AttributeName: shareId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: storyId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: OwnerIndex
+          KeySchema:
+            - AttributeName: ownerSub
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: ShareIdIndex
+          KeySchema:
+            - AttributeName: shareId
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub dadis-storybook-users-${Stage}
+      AutoVerifiedAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+      Schema:
+        - Name: email
+          Required: true
+          Mutable: true
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub dadis-storybook-app-${Stage}
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+      SupportedIdentityProviders: [COGNITO]
+
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref Stage
+      Auth:
+        Authorizers:
+          CognitoJwtAuthorizer:
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              audience:
+                - !Ref UserPoolClient
+            IdentitySource: '$request.header.Authorization'
+        DefaultAuthorizer: CognitoJwtAuthorizer
+        EnableIamAuthorizer: false
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref FrontendOrigin
+          - http://localhost:5173
+        AllowHeaders: [content-type, authorization]
+        AllowMethods: [GET, POST, PATCH, OPTIONS]
+
+  # -------------------- API Lambdas --------------------
+  MeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/me.handler
+      Events:
+        Me:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /me
+            Method: GET
+
+  ListStoriesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/list_stories.handler
+      Events:
+        ListStories:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /stories
+            Method: GET
+
+  CreateStoryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/create_story.handler
+      Events:
+        CreateStory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /stories
+            Method: POST
+
+  StartProcessingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/start_processing.handler
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref StoryPipeline
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [states:StartExecution]
+              Resource: !Ref StoryPipeline
+      Events:
+        StartProcessing:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /stories/{storyId}/process
+            Method: POST
+
+  GetStoryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/get_story.handler
+      Events:
+        GetStory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /stories/{storyId}
+            Method: GET
+
+  GetStatusFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/get_status.handler
+      Events:
+        GetStatus:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /stories/{storyId}/status
+            Method: GET
+            Auth:
+              Authorizer: NONE
+
+  SetSharingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/set_sharing.handler
+      Events:
+        SetSharing:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /stories/{storyId}/sharing
+            Method: PATCH
+
+  UpdatePageFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/update_page.handler
+      Events:
+        UpdatePage:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /stories/{storyId}/pages/{pageNum}
+            Method: PATCH
+
+  RegeneratePageFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/regenerate_page.handler
+      Timeout: 60
+      Environment:
+        Variables:
+          REGENERATE_FUNCTION_NAME: !Ref RegenerateStepFunction
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [lambda:InvokeFunction]
+              Resource: !GetAtt RegenerateStepFunction.Arn
+      Events:
+        RegeneratePage:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /stories/{storyId}/pages/{pageNum}/regenerate
+            Method: POST
+
+  GetPublicStoryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/get_public_story.handler
+      Events:
+        GetPublicStory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /public/stories/{shareId}
+            Method: GET
+            Auth:
+              Authorizer: NONE
+
+  # -------------------- Pipeline Lambdas --------------------
+  TranscribeStartFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/pipeline/transcribe_step.start_handler
+      Timeout: 60
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [transcribe:StartTranscriptionJob]
+              Resource: '*'
+
+  TranscribeCheckFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/pipeline/transcribe_step.check_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [transcribe:GetTranscriptionJob]
+              Resource: '*'
+
+  StructureStoryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/pipeline/structure_step.handler
+      Timeout: 180
+      MemorySize: 512
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [bedrock:InvokeModel, bedrock:Converse]
+              Resource: '*'
+
+  IllustratePageFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/pipeline/illustrate_step.handler
+      Timeout: 180
+      MemorySize: 512
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [bedrock:InvokeModel]
+              Resource: '*'
+      # Note: current illustrate_step.handler processes all pages; the Map invokes it once per page and
+      # it will skip existing images. This is idempotent and safe.
+
+  NarratePageFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/pipeline/narrate_step.handler
+      Timeout: 180
+      MemorySize: 512
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [polly:SynthesizeSpeech]
+              Resource: '*'
+
+  FinalizeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/pipeline/finalize_step.handler
+
+  FailFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/pipeline/finalize_step.fail_handler
+
+  RegenerateStepFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/pipeline/regenerate_step.handler
+      Timeout: 300
+      MemorySize: 512
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [bedrock:InvokeModel, bedrock:Converse, polly:SynthesizeSpeech]
+              Resource: '*'
+
+  # -------------------- Shared permissions --------------------
+  StorybookCrudPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Shared DynamoDB/S3 access for Dadi's Storybook Lambdas
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+              - dynamodb:Query
+              - dynamodb:Scan
+            Resource:
+              - !GetAtt StoriesTable.Arn
+              - !Sub '${StoriesTable.Arn}/index/*'
+          - Effect: Allow
+            Action: [s3:GetObject, s3:PutObject, s3:HeadObject]
+            Resource: !Sub '${AssetsBucket.Arn}/stories/*'
+
+  # Attach shared policy to all Lambda roles that need story storage access.
+  MeFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref MeFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  # SAM auto-creates roles named <Function>Role; attachments below cover all storage-using functions.
+
+  ListStoriesFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref ListStoriesFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  CreateStoryFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref CreateStoryFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  StartProcessingFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref StartProcessingFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  GetStoryFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref GetStoryFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  GetStatusFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref GetStatusFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  SetSharingFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref SetSharingFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  UpdatePageFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref UpdatePageFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  RegeneratePageFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref RegeneratePageFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  GetPublicStoryFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref GetPublicStoryFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  TranscribeStartFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref TranscribeStartFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  TranscribeCheckFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref TranscribeCheckFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  StructureStoryFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref StructureStoryFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  IllustratePageFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref IllustratePageFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  NarratePageFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref NarratePageFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  FinalizeFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref FinalizeFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  FailFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref FailFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+  RegenerateStepFunctionRoleAttachment:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles: [!Ref RegenerateStepFunctionRole]
+      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
+
+  # Transcribe needs access to the source audio and output transcript in S3.
+  TranscribeS3Access:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Roles:
+        - !Ref TranscribeStartFunctionRole
+        - !Ref TranscribeCheckFunctionRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [s3:GetObject, s3:PutObject]
+            Resource: !Sub '${AssetsBucket.Arn}/stories/*'
+
+  StoryPipeline:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub dadis-storybook-pipeline-${Stage}
+      DefinitionUri: statemachine/pipeline.asl.json
+      DefinitionSubstitutions:
+        TranscribeStartFunctionArn: !GetAtt TranscribeStartFunction.Arn
+        TranscribeCheckFunctionArn: !GetAtt TranscribeCheckFunction.Arn
+        StructureStoryFunctionArn: !GetAtt StructureStoryFunction.Arn
+        IllustratePageFunctionArn: !GetAtt IllustratePageFunction.Arn
+        NarratePageFunctionArn: !GetAtt NarratePageFunction.Arn
+        FinalizeFunctionArn: !GetAtt FinalizeFunction.Arn
+        FailFunctionArn: !GetAtt FailFunction.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref TranscribeStartFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref TranscribeCheckFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref StructureStoryFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref IllustratePageFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref NarratePageFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref FinalizeFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref FailFunction
+
+Outputs:
+  ApiUrl:
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+  AssetsBucketName:
+    Value: !Ref AssetsBucket
+  StoriesTableName:
+    Value: !Ref StoriesTable
+  UserPoolId:
+    Value: !Ref UserPool
+  AppClientId:
+    Value: !Ref UserPoolClient
+  IssuerUrl:
+    Value: !Sub 'https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}'
+  StoryPipelineArn:
+    Value: !Ref StoryPipeline
