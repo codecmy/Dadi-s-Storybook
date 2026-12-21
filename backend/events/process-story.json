@@ -1,0 +1,5 @@
+﻿{
+  "pathParameters": {"storyId": "11111111-1111-1111-1111-111111111111"},
+  "body": "{}",
+  "requestContext": {"http": {"method": "POST"}}
+}
