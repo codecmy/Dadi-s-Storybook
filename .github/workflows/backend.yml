@@ -95,8 +95,10 @@ jobs:
           POLLY_VOICE_ID: ${{ vars.POLLY_VOICE_ID || 'Kajal' }}
           SAM_ARTIFACT_BUCKET: ${{ secrets.SAM_ARTIFACT_BUCKET }}
         run: |
+          # sam build writes the deployable template (with resolved CodeUri paths)
+          # to .aws-sam/build/template.yaml; deploy that, not the source template.
           sam deploy \
-            --template-file infrastructure/template.yaml \
+            --template-file .aws-sam/build/template.yaml \
             --stack-name "$STACK_NAME" \
             --region "${{ vars.AWS_REGION || 'us-east-1' }}" \
             --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM \
