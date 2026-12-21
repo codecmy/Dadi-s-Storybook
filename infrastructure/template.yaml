@@ -370,10 +370,30 @@ Resources:
               Resource: '*'
 
   # -------------------- Shared permissions --------------------
-  StorybookCrudPolicy:
-    Type: AWS::IAM::ManagedPolicy
+  # One inline policy attached to every Lambda that reads/writes story data.
+  StorybookDataAccessPolicy:
+    Type: AWS::IAM::Policy
     Properties:
-      Description: Shared DynamoDB/S3 access for Dadi's Storybook Lambdas
+      PolicyName: !Sub dadis-storybook-data-${Stage}
+      Roles:
+        - !Ref MeFunctionRole
+        - !Ref ListStoriesFunctionRole
+        - !Ref CreateStoryFunctionRole
+        - !Ref StartProcessingFunctionRole
+        - !Ref GetStoryFunctionRole
+        - !Ref GetStatusFunctionRole
+        - !Ref SetSharingFunctionRole
+        - !Ref UpdatePageFunctionRole
+        - !Ref RegeneratePageFunctionRole
+        - !Ref GetPublicStoryFunctionRole
+        - !Ref TranscribeStartFunctionRole
+        - !Ref TranscribeCheckFunctionRole
+        - !Ref StructureStoryFunctionRole
+        - !Ref IllustratePageFunctionRole
+        - !Ref NarratePageFunctionRole
+        - !Ref FinalizeFunctionRole
+        - !Ref FailFunctionRole
+        - !Ref RegenerateStepFunctionRole
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -389,114 +409,6 @@ Resources:
               - !Sub '${StoriesTable.Arn}/index/*'
           - Effect: Allow
             Action: [s3:GetObject, s3:PutObject, s3:HeadObject]
-            Resource: !Sub '${AssetsBucket.Arn}/stories/*'
-
-  # Attach shared policy to all Lambda roles that need story storage access.
-  MeFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref MeFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  # SAM auto-creates roles named <Function>Role; attachments below cover all storage-using functions.
-
-  ListStoriesFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref ListStoriesFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  CreateStoryFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref CreateStoryFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  StartProcessingFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref StartProcessingFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  GetStoryFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref GetStoryFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  GetStatusFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref GetStatusFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  SetSharingFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref SetSharingFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  UpdatePageFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref UpdatePageFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  RegeneratePageFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref RegeneratePageFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  GetPublicStoryFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref GetPublicStoryFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  TranscribeStartFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref TranscribeStartFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  TranscribeCheckFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref TranscribeCheckFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  StructureStoryFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref StructureStoryFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  IllustratePageFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref IllustratePageFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  NarratePageFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref NarratePageFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  FinalizeFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref FinalizeFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  FailFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref FailFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-  RegenerateStepFunctionRoleAttachment:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles: [!Ref RegenerateStepFunctionRole]
-      ManagedPolicyArns: [!Ref StorybookCrudPolicy]
-
-  # Transcribe needs access to the source audio and output transcript in S3.
-  TranscribeS3Access:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      Roles:
-        - !Ref TranscribeStartFunctionRole
-        - !Ref TranscribeCheckFunctionRole
-      PolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Action: [s3:GetObject, s3:PutObject]
             Resource: !Sub '${AssetsBucket.Arn}/stories/*'
 
   StoryPipeline:
